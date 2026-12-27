@@ -13,6 +13,7 @@
     tab: 'home', // 'home' | 'library' | 'history' | 'settings'
     inWorkout: false,
     openedExerciseId: null,
+    previewTemplateId: null,
     notePopoverOpen: false,
 
     // Libreria ricerca & filtri
@@ -503,6 +504,8 @@
       } else {
         app.innerHTML = renderWorkoutDashboard();
       }
+    } else if (ui.previewTemplateId) {
+      app.innerHTML = renderTemplatePreview();
     } else {
       let body = '';
       if (ui.tab === 'home') body = renderHome();
@@ -547,18 +550,21 @@
       return `
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
-            <div>
+            <button style="flex:1;text-align:left;" data-action="preview-template" data-id="${esc(tpl.id)}">
               <div style="font-size:20px;font-weight:900;">${esc(tpl.name)}</div>
               ${tpl.subtitle ? `<div style="font-size:12px;color:var(--text-2);margin-top:3px;">${esc(tpl.subtitle)}</div>` : ''}
-            </div>
+            </button>
             <button class="icon-circle-btn" data-action="edit-template" data-id="${esc(tpl.id)}" title="Modifica scheda">✎</button>
           </div>
-          <div class="block-pills" style="margin:12px 0;">${pills}</div>
+          <div class="block-pills" style="margin:12px 0;" data-action="preview-template" data-id="${esc(tpl.id)}">${pills}</div>
           <div style="font-size:12px;color:var(--text-2);margin-bottom:12px;display:flex;gap:14px;">
             <span>${totalEx} esercizi</span>
             <span>~${mins} min</span>
           </div>
-          <button class="btn-primary" data-action="start-session" data-id="${esc(tpl.id)}">▶ AVVIA ${esc(tpl.name.toUpperCase())}</button>
+          <div style="display:grid;grid-template-columns:1fr 1.45fr;gap:8px;">
+            <button class="btn-secondary" data-action="preview-template" data-id="${esc(tpl.id)}" style="min-height:54px;">Visualizza</button>
+            <button class="btn-primary" data-action="start-session" data-id="${esc(tpl.id)}" style="min-height:54px;">▶ AVVIA</button>
+          </div>
         </div>
       `;
     }).join('');
@@ -628,6 +634,78 @@
         </div>
 
         ${templatesHTML}
+      </main>
+    `;
+  }
+
+  // --- ANTEPRIMA SESSIONE (SENZA AVVIARE L'ALLENAMENTO) ---
+
+  function renderTemplatePreview() {
+    const tpl = state.templates.find((t) => t.id === ui.previewTemplateId);
+    if (!tpl) { ui.previewTemplateId = null; return renderHome(); }
+
+    const totalEx = (tpl.blocks || []).reduce((a, b) => a + (b.exercises || []).length, 0);
+    const mins = estimateTemplateMinutes(tpl);
+
+    const blocksHTML = (tpl.blocks || []).map((b, bIdx) => {
+      const bt = Enums.BLOCK_TYPES[b.blockType] || Enums.BLOCK_TYPES.strength;
+      const cards = (b.exercises || []).map((ex, eIdx) => {
+        const prev = findPreviousExLog(ex.name);
+        const prevMaxKg = prev ? prev.sets.filter((s) => s.isCompleted).reduce((m, s) => Math.max(m, s.weightKg || 0), 0) : 0;
+        const shownKg = prevMaxKg > 0 ? prevMaxKg : (ex.defaultWeightKg || 0);
+
+        return `
+          <button class="ex-compact-card" data-action="preview-exercise" data-b="${bIdx}" data-e="${eIdx}">
+            <div class="ex-badge-box" style="background:${bt.color}24;color:${bt.color};">
+              ${ex.setsCount || 1}×
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div class="ex-card-name">${esc(ex.name)} ${ex.personalNotes ? '<span style="color:var(--amber);font-size:12px;">●</span>' : ''}</div>
+              <div class="ex-card-meta">
+                <span>${esc(targetSummary(ex))}</span>
+                ${ex.restSeconds > 0 ? `<span>⏱ ${ex.restSeconds}s</span>` : ''}
+                ${shownKg > 0 ? `<span style="color:var(--accent);font-weight:700;">${Coach.formatKg(shownKg)}</span>` : ''}
+              </div>
+            </div>
+            <span style="color:var(--text-muted);font-weight:800;">›</span>
+          </button>
+        `;
+      }).join('');
+
+      return `
+        <div>
+          <div class="block-header-row">
+            <div class="block-title" style="color:${bt.color};">
+              <span>${esc(b.name)}</span>
+              ${b.rounds > 1 ? `<span class="rounds-badge" style="background:${bt.color};">${b.rounds} GIRI</span>` : ''}
+            </div>
+            <span style="font-size:12px;color:var(--text-muted);font-weight:700;">${(b.exercises || []).length} es.</span>
+          </div>
+          ${cards}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <header class="top-bar">
+        <button class="pill-btn" data-action="close-preview">‹ Schede</button>
+        <span class="top-title">${esc(tpl.name)}</span>
+        <button class="pill-btn" data-action="edit-template" data-id="${esc(tpl.id)}">✎ Modifica</button>
+      </header>
+
+      <main class="main-content no-tabbar">
+        <div class="card" style="padding:13px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="section-kicker" style="color:var(--cyan);">ANTEPRIMA SCHEDA • TIMER FERMO</span>
+            <span style="font-size:12px;color:var(--text-2);font-weight:700;">${totalEx} es. • ~${mins} min</span>
+          </div>
+          ${tpl.subtitle ? `<div style="font-size:13px;color:var(--text-2);margin-top:5px;">${esc(tpl.subtitle)}</div>` : ''}
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">Tocca qualsiasi esercizio per vedere la GIF dimostrativa, la guida e le note senza iniziare l'allenamento.</div>
+        </div>
+
+        ${blocksHTML}
+
+        <button class="btn-primary" data-action="start-session" data-id="${esc(tpl.id)}" style="margin-top:6px;">▶ AVVIA ${esc(tpl.name.toUpperCase())}</button>
       </main>
     `;
   }
@@ -1194,7 +1272,64 @@
     const { type, payload } = ui.modal;
     let html = '';
 
-    if (type === 'guide') {
+    if (type === 'exPreview') {
+      const { ex, blockName } = payload;
+      const mediaKey = ex.libraryItemId || ex.id;
+      const prevText = previousPerfText({ exerciseName: ex.name });
+      html = sheetWrap(blockName || 'Anteprima Esercizio', ex.name, `
+        <div class="media-box" data-media-key="${esc(mediaKey)}" data-asset-name="${esc(ex.mediaAssetName)}">
+          <div class="media-slot" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">
+            <div class="media-fallback">
+              <div style="font-size:13px;font-weight:800;">Animazione dimostrativa</div>
+              <span class="media-filename-pill">${esc(ex.mediaAssetName || 'esercizio.gif')}</span>
+            </div>
+          </div>
+          <label class="media-upload-btn">
+            + Media
+            <input type="file" accept="image/*,video/*" hidden data-upload-media="${esc(mediaKey)}" />
+          </label>
+        </div>
+
+        <div class="card-elev" style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;font-size:13px;font-weight:700;">
+          <span>Target: <strong style="color:var(--accent);">${esc(targetSummary(ex))}</strong></span>
+          ${ex.restSeconds > 0 ? `<span>Recupero: <strong style="color:var(--cyan);">${ex.restSeconds}s</strong></span>` : ''}
+          ${ex.defaultWeightKg > 0 ? `<span>Default: <strong>${Coach.formatKg(ex.defaultWeightKg)}</strong></span>` : ''}
+        </div>
+        <div style="font-size:12px;color:var(--text-2);font-weight:700;">⏱ ${esc(prevText)}</div>
+
+        ${ex.roundLabels && ex.roundLabels.length ? `
+          <div class="card-elev" style="font-size:12px;line-height:1.5;">
+            <div class="section-kicker" style="color:var(--amber);margin-bottom:4px;">ROTAZIONE GIRI</div>
+            ${ex.roundLabels.map((l) => `<div>• ${esc(l)}</div>`).join('')}
+          </div>
+        ` : ''}
+
+        ${ex.personalNotes ? `
+          <div class="card-elev" style="border:1px solid rgba(229,169,59,0.45);">
+            <div class="section-kicker" style="color:var(--amber);margin-bottom:4px;">NOTE PERSONALI</div>
+            <div style="font-size:13px;line-height:1.4;">${esc(ex.personalNotes)}</div>
+          </div>
+        ` : ''}
+
+        <div class="section-kicker" style="margin-top:4px;">COME FARLO BENE</div>
+        <div class="guide-card" style="border-color:var(--cyan);">
+          <div class="guide-card-title" style="color:var(--cyan);">Postura & Setup</div>
+          <div class="guide-card-body">${esc(ex.guidePosture || 'Non ancora compilata.')}</div>
+        </div>
+        <div class="guide-card" style="border-color:var(--accent);">
+          <div class="guide-card-title" style="color:var(--accent);">Traiettoria & Controllo</div>
+          <div class="guide-card-body">${esc(ex.guideTrajectory || 'Non ancora compilata.')}</div>
+        </div>
+        <div class="guide-card" style="border-color:var(--success);">
+          <div class="guide-card-title" style="color:var(--success);">Respirazione</div>
+          <div class="guide-card-body">${esc(ex.guideBreathing || 'Non ancora compilata.')}</div>
+        </div>
+        <div class="guide-card" style="border-color:var(--coral);">
+          <div class="guide-card-title" style="color:var(--coral);">Errori Comuni da Evitare</div>
+          <div class="guide-card-body">${esc(ex.guideCommonMistakes || 'Non ancora compilata.')}</div>
+        </div>
+      `);
+    } else if (type === 'guide') {
       const ex = payload;
       html = sheetWrap('Come farlo bene', ex.exerciseName || ex.name, `
         <div class="guide-card" style="border-color:var(--cyan);">
@@ -1489,7 +1624,28 @@
       Store.saveState(state);
       render();
     } else if (action === 'start-session') {
+      ui.previewTemplateId = null;
       startSession(btn.getAttribute('data-id'));
+    } else if (action === 'preview-template') {
+      ui.previewTemplateId = btn.getAttribute('data-id');
+      render();
+    } else if (action === 'close-preview') {
+      ui.previewTemplateId = null;
+      render();
+    } else if (action === 'preview-exercise') {
+      const tpl = state.templates.find((t) => t.id === ui.previewTemplateId);
+      const bIdx = parseInt(btn.getAttribute('data-b'), 10);
+      const eIdx = parseInt(btn.getAttribute('data-e'), 10);
+      if (tpl && tpl.blocks[bIdx] && tpl.blocks[bIdx].exercises[eIdx]) {
+        ui.modal = {
+          type: 'exPreview',
+          payload: {
+            ex: tpl.blocks[bIdx].exercises[eIdx],
+            blockName: tpl.blocks[bIdx].name
+          }
+        };
+        render();
+      }
     } else if (action === 'resume-workout') {
       ui.inWorkout = true;
       render();
