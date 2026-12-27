@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lair-pwa-v3';
+const CACHE_NAME = 'lair-pwa-v4';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -32,20 +32,19 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// Network-First: se c'è rete scarica sempre l'ultima versione (e aggiorna la cache),
+// se offline in palestra risponde istantaneamente dalla cache locale.
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
