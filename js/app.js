@@ -38,9 +38,9 @@
     timedTargetSec: 0,
     timedSideSwitched: false,
 
-    // Cache ObjectURL per media IndexedDB + cache GIF mancanti
+    // Cache ObjectURL per media IndexedDB + stato play/pausa GIF al tocco
     mediaUrlCache: {},
-    missingBundleAssets: new Set()
+    playingMediaKey: null
   };
 
   // --- Utilities ---
@@ -218,13 +218,62 @@
     showToast('Dati Apple Salute / Watch sincronizzati in LAIR');
   }
 
-  // --- Media Loader (IndexedDB + ./gifs/ fallback) ---
+  function posterUrlFor(assetName) {
+    if (!assetName) return '';
+    const base = assetName.replace(/\.(gif|mp4|mov|m4v|png|jpg|jpeg)$/i, '');
+    return `./gifs/${encodeURIComponent(base + '.png')}`;
+  }
+
+  function gifUrlFor(assetName) {
+    if (!assetName) return '';
+    return `./gifs/${encodeURIComponent(assetName)}`;
+  }
+
+  function renderExerciseThumb(assetName, badgeText, badgeColor, isDone) {
+    const poster = posterUrlFor(assetName);
+    return `
+      <div class="ex-thumb-wrap">
+        ${poster ? `<img src="${poster}" alt="" loading="lazy" onerror="this.style.display='none'" />` : ''}
+        <span class="ex-thumb-pill" style="color:${isDone ? 'var(--success)' : badgeColor};">${esc(badgeText)}</span>
+        ${isDone ? '<span class="ex-thumb-done-check">✓</span>' : ''}
+      </div>
+    `;
+  }
+
+  function renderHeroMediaBox(mediaKey, assetName, heightPx) {
+    const isPlaying = ui.playingMediaKey === mediaKey;
+    const poster = posterUrlFor(assetName);
+    const gifUrl = gifUrlFor(assetName);
+    const src = isPlaying ? gifUrl : poster;
+    const styleH = heightPx ? `style="height:${heightPx}px;"` : '';
+    return `
+      <div class="media-box ${isPlaying ? 'playing' : ''}" ${styleH} data-action="toggle-media-play" data-media-key="${esc(mediaKey)}" data-asset-name="${esc(assetName)}">
+        <div class="media-slot" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">
+          ${src ? `
+            <img src="${src}" alt="${esc(assetName)}" onerror="this.parentElement.innerHTML='<div class=\\'media-fallback\\'><div style=\\'font-size:14px;font-weight:800;\\'>Figura pronta</div><span class=\\'media-filename-pill\\'>${esc(assetName || 'esercizio.gif')}</span><div style=\\'font-size:11px;color:var(--text-muted);\\'>Tocca + Media per associare una GIF o foto</div></div>'" />
+          ` : `
+            <div class="media-fallback">
+              <div style="font-size:14px;font-weight:800;">Figura pronta</div>
+              <span class="media-filename-pill">${esc(assetName || 'esercizio.gif')}</span>
+              <div style="font-size:11px;color:var(--text-muted);">Tocca «+ Media» per associare una GIF o foto</div>
+            </div>
+          `}
+        </div>
+        ${src ? `<span class="media-play-pill ${isPlaying ? 'live' : ''}">${isPlaying ? '⏸ Ferma GIF' : '▶ Tocca per GIF'}</span>` : ''}
+        <label class="media-upload-btn" onclick="event.stopPropagation()">
+          + Media
+          <input type="file" accept="image/*,video/*" hidden data-upload-media="${esc(mediaKey)}" />
+        </label>
+      </div>
+    `;
+  }
+
+  // --- Media Loader (sovrascrive solo se l'utente ha caricato un media custom in IndexedDB) ---
 
   async function hydrateMediaElements() {
     const els = document.querySelectorAll('[data-media-key]');
     for (const box of els) {
       const key = box.getAttribute('data-media-key');
-      const assetName = box.getAttribute('data-asset-name') || '';
       const loaded = await Store.getCustomMedia(key);
       if (loaded && loaded.blob) {
         if (!ui.mediaUrlCache[key]) {
@@ -237,32 +286,6 @@
           slot.innerHTML = isVideo
             ? `<video src="${url}" autoplay loop muted playsinline></video>`
             : `<img src="${url}" alt="Esecuzione" />`;
-        }
-        continue;
-      }
-
-      if (assetName && !ui.missingBundleAssets.has(assetName)) {
-        // Prova file locale nella cartella ./gifs/
-        const slot = box.querySelector('.media-slot');
-        if (slot && !slot.dataset.checkedBundle) {
-          slot.dataset.checkedBundle = '1';
-          const isVideo = /\.(mp4|mov|m4v)$/i.test(assetName);
-          const candidateUrl = `./gifs/${encodeURIComponent(assetName)}`;
-          if (isVideo) {
-            fetch(candidateUrl, { method: 'HEAD' }).then((r) => {
-              if (r.ok) slot.innerHTML = `<video src="${candidateUrl}" autoplay loop muted playsinline></video>`;
-              else ui.missingBundleAssets.add(assetName);
-            }).catch(() => { ui.missingBundleAssets.add(assetName); });
-          } else {
-            const testImg = new Image();
-            testImg.onload = () => {
-              slot.innerHTML = `<img src="${candidateUrl}" alt="${esc(assetName)}" />`;
-            };
-            testImg.onerror = () => {
-              ui.missingBundleAssets.add(assetName);
-            };
-            testImg.src = candidateUrl;
-          }
         }
       }
     }
@@ -656,9 +679,7 @@
 
         return `
           <button class="ex-compact-card" data-action="preview-exercise" data-b="${bIdx}" data-e="${eIdx}">
-            <div class="ex-badge-box" style="background:${bt.color}24;color:${bt.color};">
-              ${ex.setsCount || 1}×
-            </div>
+            ${renderExerciseThumb(ex.mediaAssetName, `${ex.setsCount || 1}×`, bt.color, false)}
             <div style="flex:1;min-width:0;">
               <div class="ex-card-name">${esc(ex.name)} ${ex.personalNotes ? '<span style="color:var(--amber);font-size:12px;">●</span>' : ''}</div>
               <div class="ex-card-meta">
@@ -753,9 +774,7 @@
 
         return `
           <button class="ex-compact-card ${isDone ? 'completed' : ''}" data-action="open-exercise" data-id="${esc(ex.id)}">
-            <div class="ex-badge-box" style="background:${isDone ? 'rgba(46,196,122,0.2)' : bt.color + '24'};color:${isDone ? 'var(--success)' : bt.color};">
-              ${isDone ? '✓' : `${doneSets}/${ex.sets.length}`}
-            </div>
+            ${renderExerciseThumb(ex.mediaAssetName, `${doneSets}/${ex.sets.length}`, bt.color, isDone)}
             <div style="flex:1;min-width:0;">
               <div class="ex-card-name">${esc(ex.exerciseName)} ${ex.personalNotes ? '<span style="color:var(--amber);font-size:12px;">●</span>' : ''}</div>
               <div class="ex-card-meta">
@@ -936,20 +955,8 @@
       </header>
 
       <main class="main-content no-tabbar">
-        <!-- 1. GIF / Video / Foto Dimostrativa -->
-        <div class="media-box" data-media-key="${esc(mediaKey)}" data-asset-name="${esc(ex.mediaAssetName)}">
-          <div class="media-slot" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">
-            <div class="media-fallback">
-              <div style="font-size:14px;font-weight:800;">Animazione dimostrativa</div>
-              <span class="media-filename-pill">${esc(ex.mediaAssetName || 'esercizio.gif')}</span>
-              <div style="font-size:11px;color:var(--text-muted);">Inseriscila in /gifs oppure tocca «Media» per sceglierla dal rullino</div>
-            </div>
-          </div>
-          <label class="media-upload-btn">
-            + Media
-            <input type="file" accept="image/*,video/*" hidden data-upload-media="${esc(mediaKey)}" />
-          </label>
-        </div>
+        <!-- 1. Grande Figura Statica + Tocca per avviare GIF -->
+        ${renderHeroMediaBox(mediaKey, ex.mediaAssetName)}
 
         <!-- 2. Titolo + Note Callout a scomparsa + Guida "? Esecuzione" -->
         <div>
@@ -1028,6 +1035,7 @@
       const eq = Enums.EQUIPMENT.find((e) => e.id === item.equipment) || { label: '' };
       return `
         <button class="ex-compact-card" data-action="edit-lib-item" data-id="${esc(item.id)}">
+          ${renderExerciseThumb(item.mediaAssetName, cat.short, 'var(--accent)', false)}
           <div style="flex:1;min-width:0;">
             <div class="ex-card-name">${esc(item.name)}</div>
             <div class="ex-card-meta">
@@ -1277,18 +1285,7 @@
       const mediaKey = ex.libraryItemId || ex.id;
       const prevText = previousPerfText({ exerciseName: ex.name });
       html = sheetWrap(blockName || 'Anteprima Esercizio', ex.name, `
-        <div class="media-box" data-media-key="${esc(mediaKey)}" data-asset-name="${esc(ex.mediaAssetName)}">
-          <div class="media-slot" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">
-            <div class="media-fallback">
-              <div style="font-size:13px;font-weight:800;">Animazione dimostrativa</div>
-              <span class="media-filename-pill">${esc(ex.mediaAssetName || 'esercizio.gif')}</span>
-            </div>
-          </div>
-          <label class="media-upload-btn">
-            + Media
-            <input type="file" accept="image/*,video/*" hidden data-upload-media="${esc(mediaKey)}" />
-          </label>
-        </div>
+        ${renderHeroMediaBox(mediaKey, ex.mediaAssetName, 268)}
 
         <div class="card-elev" style="display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;font-size:13px;font-weight:700;">
           <span>Target: <strong style="color:var(--accent);">${esc(targetSummary(ex))}</strong></span>
@@ -1637,6 +1634,7 @@
       const bIdx = parseInt(btn.getAttribute('data-b'), 10);
       const eIdx = parseInt(btn.getAttribute('data-e'), 10);
       if (tpl && tpl.blocks[bIdx] && tpl.blocks[bIdx].exercises[eIdx]) {
+        ui.playingMediaKey = null;
         ui.modal = {
           type: 'exPreview',
           payload: {
@@ -1652,8 +1650,13 @@
     } else if (action === 'minimize-workout') {
       ui.inWorkout = false;
       render();
+    } else if (action === 'toggle-media-play') {
+      const key = btn.getAttribute('data-media-key');
+      ui.playingMediaKey = (ui.playingMediaKey === key) ? null : key;
+      render();
     } else if (action === 'open-exercise') {
       ui.openedExerciseId = btn.getAttribute('data-id');
+      ui.playingMediaKey = null;
       ui.notePopoverOpen = false;
       render();
     } else if (action === 'back-to-dashboard') {
